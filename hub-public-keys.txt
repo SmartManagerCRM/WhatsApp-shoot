@@ -1,0 +1,3 @@
+# License Hub PUBLIC signing key(s), one "kid=base64-SPKI" per line (or comma separated). PUBLIC keys only, never a private key.
+# Leave empty until the Hub is deployed: with no key here the app accepts only its existing WSS1 licenses (unchanged behaviour).
+# Generate with the Hub's scripts/generate-hub-secrets.mjs; list several keys during a key rotation.

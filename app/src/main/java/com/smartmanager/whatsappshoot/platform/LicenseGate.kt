@@ -6,6 +6,7 @@ import android.os.Build
 import com.smartmanager.whatsappshoot.BuildConfig
 import com.smartmanager.whatsappshoot.license.ActivationEngine
 import com.smartmanager.whatsappshoot.license.ActivationStatus
+import com.smartmanager.whatsappshoot.license.HubCertificateVerifier
 import com.smartmanager.whatsappshoot.license.LicenseFormat
 import com.smartmanager.whatsappshoot.license.LicenseVerifier
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,7 +23,10 @@ class LicenseGate(context: Context, private val appId: String) {
     val publicKey: ByteArray = LicenseFormat.unb64(BuildConfig.LICENSE_PUBLIC_KEY) ?: ByteArray(0)
     val keyConfigured: Boolean get() = LicenseFormat.parseP256PublicKey(publicKey) != null
 
-    val engine = ActivationEngine(LicenseVerifier(publicKey), KeystoreInstallKeys(), PrefsActivationStore(appContext), appId)
+    // License Hub certificates are accepted in addition to legacy licenses; with no Hub key configured this is exactly the previous behaviour.
+    private val hubVerifier = HubCertificateVerifier(HubCertificateVerifier.parseKeyList(BuildConfig.HUB_PUBLIC_KEYS))
+
+    val engine = ActivationEngine(LicenseVerifier(publicKey), KeystoreInstallKeys(), PrefsActivationStore(appContext), appId, hub = hubVerifier)
 
     private val _status = MutableStateFlow<ActivationStatus?>(null) // null = not evaluated yet
     val status: StateFlow<ActivationStatus?> = _status

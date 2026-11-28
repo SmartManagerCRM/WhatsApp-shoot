@@ -36,6 +36,10 @@ interface ActivationStore {
     fun readTimeMark(): Long = 0L
     fun writeTimeMark(value: Long) {}
 
+    /** Hub certificate (docs/HUB_CERTIFICATES.md), kept apart from the legacy record. Default no-op so older stores keep working. */
+    fun readHubCert(): String? = null
+    fun writeHubCert(value: String) {}
+
     companion object {
         const val SLOTS = 2
     }
@@ -84,6 +88,8 @@ class ActivationEngine(
     private val nowEpochSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     private val random: SecureRandom = SecureRandom(),
     private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    /** Optional: accept License Hub certificates in addition to legacy licenses. Null/empty = behaviour identical to before. */
+    private val hub: HubCertificateVerifier? = null,
 ) {
     /** Short, content-free reason of the last status() result (for diagnostics only). */
     @Volatile var lastDetail: String = ""
@@ -109,6 +115,7 @@ class ActivationEngine(
     fun activate(token: String): ActivationResult {
         val token1 = token.filter { !it.isWhitespace() }
         if (token1.startsWith(LicenseFormat.CONTROL_PREFIX + ".")) return applyControl(token1)
+        if (hub != null && hub.configured && HubCertificateVerifier.looksLikeCertificate(token1)) return activateHub(token1)
         // Verify before creating any key, so garbage input has no side effects. For a device-bound license
         // the key must already exist (created by requestCode()).
         val existing = keys.publicKeyX509()
@@ -137,8 +144,17 @@ class ActivationEngine(
         }
     }
 
-    /** Evaluates the installed license, then applies administrator revocations and the end date of term licenses. */
+    /**
+     * Legacy license first, exactly as before (it always wins when it is active). Only if it is not active, a stored Hub certificate is considered:
+     * so a customer whose legacy license ended can be renewed from the Hub, and nobody with a working legacy license is affected.
+     */
     fun status(): ActivationStatus {
+        val legacy = legacyStatus()
+        if (legacy is ActivationStatus.Active || hub == null || !hub.configured) return legacy
+        return hubStatus(legacy) ?: legacy
+    }
+
+    private fun legacyStatus(): ActivationStatus {
         val base = baseStatus()
         if (base !is ActivationStatus.Active) return base
         val lic = base.license
@@ -152,6 +168,49 @@ class ActivationEngine(
     private fun installedLicense(): LicensePayload? = when (val s = baseStatus()) {
         is ActivationStatus.Active -> s.license
         else -> null
+    }
+
+
+    // ---- License Hub certificates (additive) ----
+
+    /** A Hub certificate expressed as the payload type the rest of the app already understands (no UI or gate changes needed). */
+    private fun asPayload(c: HubCertificateVerifier.Cert, installPub: ByteArray) = LicensePayload(
+        version = LicenseFormat.FORMAT_VERSION, productId = LicenseFormat.PRODUCT_ID, licenseId = "HUB-${c.licenseId}",
+        policy = LicenseFormat.POLICY_DEVICE_BOUND, entitlement = if (c.isLifetime) LicenseFormat.ENTITLEMENT_LIFETIME else LicenseFormat.ENTITLEMENT_TERM,
+        issuedAtEpochSeconds = c.issuedAt, customerRef = null, bind = LicenseFormat.installFingerprint(installPub),
+        expiresAtEpochSeconds = c.usableUntil, revision = c.revision,
+    )
+
+    private fun activateHub(token: String): ActivationResult {
+        val pub = keys.publicKeyX509() ?: return ActivationResult.Failure(LicenseError.INSTALL_KEY_UNAVAILABLE)
+        val cert = when (val r = hub!!.verify(token, pub)) {
+            is HubCertificateVerifier.Result.Valid -> r.cert
+            is HubCertificateVerifier.Result.Invalid -> return ActivationResult.Failure(r.error)
+        }
+        val until = cert.usableUntil
+        if (until != null && effectiveNow() > until) return ActivationResult.Failure(LicenseError.EXPIRED)
+        // A renewal moves forward only: an older certificate of the same license never replaces a newer one.
+        store.readHubCert()?.let { cur ->
+            (hub.verify(cur, pub) as? HubCertificateVerifier.Result.Valid)?.cert?.let { c ->
+                if (c.licenseId == cert.licenseId && cert.issuedAt < c.issuedAt) return ActivationResult.Failure(LicenseError.SUPERSEDED)
+            }
+        }
+        return try { store.writeHubCert(token); ActivationResult.Success(asPayload(cert, pub)) } catch (e: Exception) { ActivationResult.StorageFailed }
+    }
+
+    /** Status contributed by a stored Hub certificate; null when there is none (or it is unusable and a legacy status already explains the situation). */
+    private fun hubStatus(legacy: ActivationStatus): ActivationStatus? {
+        val raw = store.readHubCert() ?: return null
+        val pub = keys.publicKeyX509()
+        return when (val r = hub!!.verify(raw, pub)) {
+            is HubCertificateVerifier.Result.Invalid -> if (legacy is ActivationStatus.NotActivated) ActivationStatus.LicenseInvalid(r.error) else null
+            is HubCertificateVerifier.Result.Valid -> {
+                val payload = asPayload(r.cert, pub!!)
+                val until = r.cert.usableUntil
+                lastDetail = "Hub certificate"
+                if (until != null && effectiveNow() > until) ActivationStatus.Expired(payload) else ActivationStatus.Active(payload)
+            }
+        }
     }
 
     private fun applyControl(token: String): ActivationResult {

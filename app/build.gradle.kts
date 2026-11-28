@@ -17,6 +17,10 @@ fun signingValue(key: String, env: String): String? = keystoreProps.getProperty(
 val licensePublicKey: String = System.getenv("WSS_LICENSE_PUBLIC_KEY")?.trim()?.takeIf { it.isNotEmpty() }
     ?: rootProject.file("license-public-key.txt").takeIf { it.exists() }?.readText()?.trim()
     ?: "UNCONFIGURED"
+// --- License Hub public key(s) (PUBLIC only), "kid=base64spki,kid2=..." ; empty = Hub certificates are not accepted (legacy behaviour only). ---
+val hubPublicKeys: String = System.getenv("WSS_HUB_PUBLIC_KEYS")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: rootProject.file("hub-public-keys.txt").takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() && !it.trim().startsWith("#") }?.joinToString(",")?.trim()
+    ?: ""
 val expectedSigner: String = (signingValue("signerSha256", "WSS_SIGNER_SHA256") ?: "").lowercase()
 
 android {
@@ -36,6 +40,7 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
 
         buildConfigField("String", "LICENSE_PUBLIC_KEY", "\"$licensePublicKey\"")
+        buildConfigField("String", "HUB_PUBLIC_KEYS", "\"$hubPublicKeys\"")
     }
 
     signingConfigs {

@@ -29,7 +29,10 @@ class FakeStore : ActivationStore {
     var failWrites = false
     override fun read(slot: Int) = slots[slot]
     override fun write(slot: Int, value: String) { if (failWrites) throw java.io.IOException("disk full"); slots[slot] = value }
-    override fun clear() { slots.fill(null); controls = null; mark = 0L }
+    override fun clear() { slots.fill(null); controls = null; mark = 0L; hubCert = null }
+    var hubCert: String? = null
+    override fun readHubCert() = hubCert
+    override fun writeHubCert(value: String) { hubCert = value }
     var controls: String? = null
     var mark = 0L
     override fun readControls() = controls

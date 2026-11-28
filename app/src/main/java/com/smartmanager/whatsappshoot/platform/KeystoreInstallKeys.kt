@@ -116,6 +116,19 @@ class PrefsActivationStore(context: Context) : ActivationStore {
         try { dir.listFiles()?.forEach { it.delete() } } catch (e: Exception) { }
     }
 
+    // Hub certificate: same two-place durability as the legacy record (preferences + private file).
+    override fun readHubCert(): String? {
+        prefs.getString("hubcert", null)?.let { return it }
+        val backup = try { java.io.File(dir, "hubcert").takeIf { it.exists() }?.readText(Charsets.UTF_8)?.takeIf { it.isNotEmpty() } } catch (e: Exception) { null } ?: return null
+        prefs.edit().putString("hubcert", backup).apply()
+        return backup
+    }
+
+    override fun writeHubCert(value: String) {
+        if (!prefs.edit().putString("hubcert", value).commit()) throw java.io.IOException("activation write failed")
+        try { java.io.File(dir, "hubcert").writeText(value, Charsets.UTF_8) } catch (e: Exception) { /* preferences copy is stored; the file is only a backup */ }
+    }
+
     override fun readControls(): String? = prefs.getString("controls", null)
 
     override fun writeControls(value: String) {
